@@ -1,0 +1,10 @@
+Minimal reusable approval prefixes (Docker)
+
+1) Build image
+["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "docker build -t tiny-c-server-test ."]
+
+2) Run test suite container
+["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "docker run --rm tiny-c-server-test"]
+
+3) Run web server container with host port mapping
+["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "docker run --rm -p 8080:8080 --entrypoint /app/tiny_server tiny-c-server-test"]
