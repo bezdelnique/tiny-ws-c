@@ -9,7 +9,7 @@ WORKDIR /app
 COPY server.c /app/server.c
 COPY test.sh /app/test.sh
 
-RUN gcc -O2 -Wall -Wextra -std=c11 /app/server.c -o /app/tiny_server
+RUN gcc -O2 -Wall -Wextra -std=c11 -pthread /app/server.c -o /app/tiny_server
 RUN chmod +x /app/test.sh
 
 CMD ["/app/test.sh"]

@@ -4,7 +4,7 @@ set -eu
 cd /app
 
 echo "[1/4] Compiling server.c"
-gcc -O2 -Wall -Wextra -std=c11 server.c -o tiny_server
+gcc -O2 -Wall -Wextra -std=c11 -pthread server.c -o tiny_server
 
 echo "[2/4] Starting server"
 ./tiny_server > server.log 2>&1 &

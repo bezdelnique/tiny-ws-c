@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,8 @@
 
 #define PORT 8080
 #define BACKLOG 16
+#define THREAD_POOL_SIZE 8
+#define CLIENT_QUEUE_CAPACITY 64
 #define MAX_REQUEST_SIZE 16384
 #define MAX_RESPONSE_SIZE 32768
 
@@ -21,6 +24,25 @@ typedef struct {
     const char *body;
     size_t body_len;
 } HttpRequest;
+
+typedef struct {
+    int fds[CLIENT_QUEUE_CAPACITY];
+    size_t head;
+    size_t tail;
+    size_t count;
+    pthread_mutex_t mutex;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+} ClientQueue;
+
+static ClientQueue g_client_queue = {
+    .head = 0,
+    .tail = 0,
+    .count = 0,
+    .mutex = PTHREAD_MUTEX_INITIALIZER,
+    .not_empty = PTHREAD_COND_INITIALIZER,
+    .not_full = PTHREAD_COND_INITIALIZER
+};
 
 static int find_header_end(const char *buf, int len) {
     for (int i = 0; i + 3 < len; i++) {
@@ -203,6 +225,48 @@ static void handle_client(int client_fd) {
     send_response(client_fd, "404 Not Found", "text/plain; charset=utf-8", "Not found\n");
 }
 
+static void queue_push(ClientQueue *queue, int client_fd) {
+    pthread_mutex_lock(&queue->mutex);
+    while (queue->count == CLIENT_QUEUE_CAPACITY) {
+        pthread_cond_wait(&queue->not_full, &queue->mutex);
+    }
+
+    queue->fds[queue->tail] = client_fd;
+    queue->tail = (queue->tail + 1U) % CLIENT_QUEUE_CAPACITY;
+    queue->count++;
+
+    pthread_cond_signal(&queue->not_empty);
+    pthread_mutex_unlock(&queue->mutex);
+}
+
+static int queue_pop(ClientQueue *queue) {
+    int client_fd;
+
+    pthread_mutex_lock(&queue->mutex);
+    while (queue->count == 0) {
+        pthread_cond_wait(&queue->not_empty, &queue->mutex);
+    }
+
+    client_fd = queue->fds[queue->head];
+    queue->head = (queue->head + 1U) % CLIENT_QUEUE_CAPACITY;
+    queue->count--;
+
+    pthread_cond_signal(&queue->not_full);
+    pthread_mutex_unlock(&queue->mutex);
+    return client_fd;
+}
+
+static void *worker_thread_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        int client_fd = queue_pop(&g_client_queue);
+        handle_client(client_fd);
+        close(client_fd);
+    }
+
+    return NULL;
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
@@ -237,6 +301,21 @@ int main(void) {
         return 1;
     }
 
+    pthread_t workers[THREAD_POOL_SIZE];
+    for (size_t i = 0; i < THREAD_POOL_SIZE; i++) {
+        /* Uses POSIX pthreads (lightweight threads vs process-per-connection), which is not universally portable. */
+        if (pthread_create(&workers[i], NULL, worker_thread_main, NULL) != 0) {
+            perror("pthread_create");
+            close(server_fd);
+            return 1;
+        }
+        if (pthread_detach(workers[i]) != 0) {
+            perror("pthread_detach");
+            close(server_fd);
+            return 1;
+        }
+    }
+
     printf("Tiny C HTTP server listening on http://0.0.0.0:%d\n", PORT);
 
     while (1) {
@@ -250,9 +329,7 @@ int main(void) {
             perror("accept");
             break;
         }
-
-        handle_client(client_fd);
-        close(client_fd);
+        queue_push(&g_client_queue, client_fd);
     }
 
     close(server_fd);
