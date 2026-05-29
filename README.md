@@ -7,10 +7,53 @@ Minimal HTTP server in C with two routes:
 
 ## Architecture
 
-- Single-process cooperative green-thread runtime (stackless coroutine style).
-- Non-blocking sockets for listener and clients.
-- `epoll`-driven scheduler wakes tasks when fds become readable/writable.
+- Single-process event loop using Linux `epoll` (level-triggered).
+- Non-blocking listener and client sockets.
+- Per-connection read/write state machine buffers request bytes and writes responses incrementally.
 - One request per connection in this iteration (`Connection: close`).
+
+## Connection State Machine
+
+```text
+                    +----------------------+
+                    |  epoll: listener fd  |
+                    |      EPOLLIN         |
+                    +----------+-----------+
+                               |
+                               v
+                    +----------------------+
+                    | ACCEPTED             |
+                    | set O_NONBLOCK       |
+                    | epoll add: EPOLLIN   |
+                    +----------+-----------+
+                               |
+                               v
+                    +----------------------+
+                    | READING              |
+                    | recv() until EAGAIN  |
+                    +----+------------+----+
+                         |            |
+          request ready  |            | client closed / fatal read error
+                         v            v
+               +----------------+   +----------------------+
+               | ROUTE+BUILD    |   | CLOSED               |
+               | prepare reply  |   | epoll del + close fd |
+               +-------+--------+   +----------------------+
+                       |
+                       v
+             +------------------------+
+             | WRITING                |
+             | epoll mod: EPOLLOUT    |
+             | send() until EAGAIN    |
+             +-----------+------------+
+                         |
+          response fully sent / fatal write error
+                         v
+               +----------------------+
+               | CLOSED               |
+               | epoll del + close fd |
+               +----------------------+
+```
 
 ## Build And Run (Linux)
 
@@ -53,3 +96,9 @@ Then open:
 curl -i http://localhost:8080/
 curl -i -X POST http://localhost:8080/post -d "hello from curl"
 ```
+
+## Q&A
+
+Q: What does `signal(SIGPIPE, SIG_IGN);` do?
+
+A: It tells the process to ignore `SIGPIPE`. Normally, writing to a closed pipe/socket can raise `SIGPIPE` and terminate the process. With `SIG_IGN`, the write call fails with an error (typically `EPIPE`) instead, so the server can handle it safely.
