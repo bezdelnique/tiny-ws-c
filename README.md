@@ -1,59 +1,25 @@
 ﻿# Tiny C Web Server
 
-Minimal HTTP server in C with two routes:
+Minimal HTTP/1.1 server in C with non-blocking sockets and an `epoll`-based cooperative scheduler.
 
-- `GET /` returns an HTML page with a prefilled textarea and submit button.
-- `POST /post` reads request body and prints it to server stdout.
+## What The Code Actually Does
+
+- Listens on `0.0.0.0:8080`.
+- Handles one request per TCP connection (`Connection: close` in every response).
+- Supports:
+1. `GET /` -> `200 OK` with an HTML page containing a textarea form.
+2. `POST /post` -> `200 OK` and logs the request body to server stdout.
+- Returns:
+1. `400 Bad Request` for malformed requests, missing/invalid `Content-Length`, or incomplete POST body.
+2. `404 Not Found` for unknown paths with supported methods.
+3. `405 Method Not Allowed` for methods other than `GET` and `POST`.
 
 ## Architecture
 
-- Single-process event loop using Linux `epoll` (level-triggered).
-- Non-blocking listener and client sockets.
-- Per-connection read/write state machine buffers request bytes and writes responses incrementally.
-- One request per connection in this iteration (`Connection: close`).
-
-## Connection State Machine
-
-```text
-                    +----------------------+
-                    |  epoll: listener fd  |
-                    |      EPOLLIN         |
-                    +----------+-----------+
-                               |
-                               v
-                    +----------------------+
-                    | ACCEPTED             |
-                    | set O_NONBLOCK       |
-                    | epoll add: EPOLLIN   |
-                    +----------+-----------+
-                               |
-                               v
-                    +----------------------+
-                    | READING              |
-                    | recv() until EAGAIN  |
-                    +----+------------+----+
-                         |            |
-          request ready  |            | client closed / fatal read error
-                         v            v
-               +----------------+   +----------------------+
-               | ROUTE+BUILD    |   | CLOSED               |
-               | prepare reply  |   | epoll del + close fd |
-               +-------+--------+   +----------------------+
-                       |
-                       v
-             +------------------------+
-             | WRITING                |
-             | epoll mod: EPOLLOUT    |
-             | send() until EAGAIN    |
-             +-----------+------------+
-                         |
-          response fully sent / fatal write error
-                         v
-               +----------------------+
-               | CLOSED               |
-               | epoll del + close fd |
-               +----------------------+
-```
+- Single process, event-driven I/O.
+- Non-blocking sockets for listener and clients.
+- `epoll` for readiness notifications (`EPOLLIN`/`EPOLLOUT`/`EPOLLRDHUP`).
+- Lightweight task scheduler with per-connection task state.
 
 ## Build And Run (Linux)
 
@@ -62,11 +28,11 @@ gcc -O2 -Wall -Wextra -std=c11 server.c -o tiny_server
 ./tiny_server
 ```
 
-Open in browser:
+Open:
 
 `http://localhost:8080/`
 
-## Build And Run (Docker)
+## Run With Docker
 
 Build image:
 
@@ -74,13 +40,13 @@ Build image:
 docker build -t tiny-c-server-test .
 ```
 
-Run test suite inside container:
+Run test suite in container:
 
 ```bash
 docker run --rm tiny-c-server-test
 ```
 
-Run server for browser testing from Windows host:
+Run server and expose port to host:
 
 ```bash
 docker run --rm -p 8080:8080 --entrypoint /app/tiny_server tiny-c-server-test
@@ -93,12 +59,26 @@ Then open:
 ## Quick Curl Checks
 
 ```bash
+# GET /
 curl -i http://localhost:8080/
+
+# POST /post
 curl -i -X POST http://localhost:8080/post -d "hello from curl"
+
+# 404 example
+curl -i http://localhost:8080/unknown
+
+# 405 example
+curl -i -X PUT http://localhost:8080/
 ```
 
-## Q&A
+## Your Questions And My Answers
 
-Q: What does `signal(SIGPIPE, SIG_IGN);` do?
+1. Question: "Read the source code and fix `README.md` so it matches the actual code."
+   Answer: I read `server.c` and updated this README to match real behavior, including status codes and route handling.
 
-A: It tells the process to ignore `SIGPIPE`. Normally, writing to a closed pipe/socket can raise `SIGPIPE` and terminate the process. With `SIG_IGN`, the write call fails with an error (typically `EPIPE`) instead, so the server can handle it safely.
+2. Question: "Update `README.md` and include my questions with your answers."
+   Answer: I added this Q&A section with your questions and my answers.
+
+3. Question: "Please correct my English in the questions and make it good."
+   Answer: I rewrote your questions in natural, correct English in this section.
